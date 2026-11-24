@@ -2,13 +2,17 @@ name: Windows RDP via Ngrok
 
 on:
   schedule:
-    - cron: '0 */6 * * *'  # تجديد تلقائي كل 6 ساعات
+    # فحص وتشغيل كل ساعة في الدقيقة 17 (تجنباً لطوابير الدقيقة 0 على جيت هاب)
+    # أول ما الأرديبي ينتهي، السيرفر التالي سيبدأ في أقرب ميعاد دون الانتظار 6 ساعات
+    - cron: '17 * * * *'
   workflow_dispatch:        # زر التشغيل اليدوي بنقرة واحدة
   push:
+    branches:
+      - main
 
 concurrency:
   group: rdp-session
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   rdp-setup:
@@ -168,12 +172,12 @@ jobs:
             $errBody = @{ chat_id = $chatId; text = $alertMsg; parse_mode = "HTML" } | ConvertTo-Json
             Invoke-RestMethod -Uri "https://api.telegram.org/bot$botToken/sendMessage" -Method Post -ContentType "application/json; charset=utf-8" -Body $errBody
         } else {
-            $message = "🚀 <b>تم تشغيل الأرديبي والبوتات بنجاح!</b>`n`n🖥 <b>IP / Port:</b>`n<code>$rdpAddress</code>`n`n👤 <b>Username:</b>`n<code>monged123</code>`n`n🔑 <b>Password:</b>`n<code>Ahmed@123</code>`n`n📁 <b>ملاحظة:</b> ملفاتك السابقة محفوظة في مجلد <code>SavedWork</code> على سطح المكتب.`n🤖 <b>بوت الذكاء الاصطناعي:</b> شغال معك هنا (@starter_rdppbot)`n🍊 <b>بوت مبيعات أورنج DSL:</b> شغال ومستعد لاستقبال العملاء (@OrangeDsI_bot)`n`n⏱ <b>المدة:</b> 5 ساعات و 45 دقيقة"
+            $message = "🚀 <b>تم تشغيل الأرديبي والبوتات بنجاح!</b>`n`n🖥 <b>IP / Port:</b>`n<code>$rdpAddress</code>`n`n👤 <b>Username:</b>`n<code>monged123</code>`n`n🔑 <b>Password:</b>`n<code>Ahmed@123</code>`n`n📁 <b>ملاحظة:</b> ملفاتك السابقة محفوظة في مجلد <code>SavedWork</code> على سطح المكتب.`n🤖 <b>بوت الذكاء الاصطناعي:</b> شغال معك هنا (@starter_rdppbot)`n🍊 <b>بوت مبيعات أورنج DSL:</b> شغال ومستعد لاستقبال العملاء (@OrangeDsI_bot)`n`n⏱ <b>المدة:</b> 5 ساعات و 30 دقيقة"
             $body = @{ chat_id = $chatId; text = $message; parse_mode = "HTML" } | ConvertTo-Json
             Invoke-RestMethod -Uri "https://api.telegram.org/bot$botToken/sendMessage" -Method Post -ContentType "application/json; charset=utf-8" -Body $body
         }
 
-    - name: Keep Alive with Heartbeat (5 Hours 45 Minutes)
+    - name: Keep Alive with Heartbeat (5 Hours 30 Minutes)
       if: always()
       run: |
         Write-Host "🚀 RDP Session is active! Starting heartbeat monitor loop..."
@@ -181,7 +185,7 @@ jobs:
         $chatId = "7815806102"
         $sentRdpNotification = $false
 
-        $totalMinutes = 345 # 5 ساعات و 45 دقيقة
+        $totalMinutes = 330 # 5 ساعات و 30 دقيقة
         for ($m = 1; $m -le $totalMinutes; $m++) {
             Start-Sleep -Seconds 60
             Write-Host "⏱️ Heartbeat: RDP is active ($m / $totalMinutes minutes elapsed)..."
@@ -193,7 +197,7 @@ jobs:
                     if ($tunnel.tunnels.Count -gt 0) {
                         $rdpAddress = $tunnel.tunnels[0].public_url -replace "tcp://", ""
                         if (-not [string]::IsNullOrEmpty($rdpAddress)) {
-                            $message = "🚀 <b>تم ربط نفق الأرديبي بنجاح!</b>`n`n🖥 <b>IP / Port:</b>`n<code>$rdpAddress</code>`n`n👤 <b>Username:</b>`n<code>monged123</code>`n`n🔑 <b>Password:</b>`n<code>Ahmed@123</code>`n`n📁 <b>ملاحظة:</b> ملفاتك السابقة محفوظة في مجلد <code>SavedWork</code> على سطح المكتب.`n⏱ <b>المدة:</b> 5 ساعات و 45 دقيقة"
+                            $message = "🚀 <b>تم ربط نفق الأرديبي بنجاح!</b>`n`n🖥 <b>IP / Port:</b>`n<code>$rdpAddress</code>`n`n👤 <b>Username:</b>`n<code>monged123</code>`n`n🔑 <b>Password:</b>`n<code>Ahmed@123</code>`n`n📁 <b>ملاحظة:</b> ملفاتك السابقة محفوظة في مجلد <code>SavedWork</code> على سطح المكتب.`n⏱ <b>المدة:</b> 5 ساعات و 30 دقيقة"
                             $body = @{ chat_id = $chatId; text = $message; parse_mode = "HTML" } | ConvertTo-Json
                             Invoke-RestMethod -Uri "https://api.telegram.org/bot$botToken/sendMessage" -Method Post -ContentType "application/json; charset=utf-8" -Body $body
                             $sentRdpNotification = $true
@@ -259,4 +263,28 @@ jobs:
             } catch {
                 Write-Warning "Auto-save to Mega skipped: $_"
             }
+        }
+
+    - name: Trigger Next RDP Session Immediately
+      if: always()
+      continue-on-error: true
+      env:
+        GH_PAT: ${{ secrets.GH_PAT }}
+      run: |
+        Write-Host "Checking for auto-dispatch trigger..."
+        if (-not [string]::IsNullOrWhiteSpace($env:GH_PAT)) {
+            try {
+                Write-Host "🚀 Triggering next RDP run via GitHub API using GH_PAT..."
+                $headers = @{
+                    "Authorization" = "token $env:GH_PAT"
+                    "Accept" = "application/vnd.github.v3+json"
+                }
+                $body = @{ ref = "main" } | ConvertTo-Json
+                Invoke-RestMethod -Uri "https://api.github.com/repos/eltagriby1996/chaigpt/actions/workflows/rdp.yml/dispatches" -Method Post -Headers $headers -Body $body
+                Write-Host "✅ Next RDP triggered immediately via API!"
+            } catch {
+                Write-Warning "Auto-dispatch error: $_"
+            }
+        } else {
+            Write-Host "ℹ️ GH_PAT secret is not set. The next RDP will be started automatically by the hourly cron schedule (:17)."
         }
