@@ -53,8 +53,11 @@ jobs:
             exit 0
         }
         try {
-            $obscuredPass = .\rclone.exe obscure "$env:MEGA_PASSWORD"
-            .\rclone.exe config create mymega mega user "$env:MEGA_EMAIL" pass "$obscuredPass"
+            $obscuredPass = (.\rclone.exe obscure -- "$env:MEGA_PASSWORD" | Out-String).Trim()
+            $rcloneDir = Join-Path $env:APPDATA "rclone"
+            New-Item -ItemType Directory -Force -Path $rcloneDir | Out-Null
+            $confContent = "[mymega]`ntype = mega`nuser = $($env:MEGA_EMAIL)`npass = $obscuredPass`n"
+            [System.IO.File]::WriteAllText((Join-Path $rcloneDir "rclone.conf"), $confContent, [System.Text.UTF8Encoding]::new($false))
             .\rclone.exe mkdir mymega:RDP_Backup
             Write-Host "✅ Mega configured successfully!"
         } catch {
