@@ -87,6 +87,76 @@ jobs:
         cmd /c "net localgroup ""Remote Desktop Users"" monged123 /add"
         Set-LocalUser -Name "monged123" -PasswordNeverExpires $true -ErrorAction SilentlyContinue
 
+    - name: Restore Magnitude Models from Cache
+      id: mag_restore
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: C:\MagnitudeCache
+        key: magnitude-models-restore-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          magnitude-models-
+
+    - name: Snapshot Magnitude Cache Before Session
+      id: mag_before
+      continue-on-error: true
+      run: |
+        New-Item -ItemType Directory -Force -Path "C:\MagnitudeCache\models" | Out-Null
+        $files = Get-ChildItem -Path "C:\MagnitudeCache\models" -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName
+        if ($files.Count -gt 0) {
+            $sig = ($files | ForEach-Object { "$($_.FullName.Replace('C:\MagnitudeCache\models','')):$($_.Length)" }) -join "|"
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($sig)
+            $hash = ([System.BitConverter]::ToString(([System.Security.Cryptography.SHA256]::Create()).ComputeHash($bytes))).Replace("-", "").ToLower()
+            "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "✅ Restored Magnitude models from cache ($($files.Count) files)."
+        } else {
+            "hash=empty" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "ℹ️ No cached Magnitude models yet."
+        }
+
+    - name: Install Magnitude Desktop & Link Shared Models
+      continue-on-error: true
+      run: |
+        try {
+            & ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://magnitude.dev/install.ps1'))) -Desktop
+            New-Item -ItemType Directory -Force -Path "C:\MagnitudeApp" | Out-Null
+            $appSrc = Join-Path $env:LOCALAPPDATA "Programs\Magnitude"
+            $cliSrc = Join-Path $env:LOCALAPPDATA "Programs\Magnitude CLI"
+            if (Test-Path $appSrc) { Copy-Item $appSrc "C:\MagnitudeApp\Magnitude" -Recurse -Force }
+            if (Test-Path $cliSrc) { Copy-Item $cliSrc "C:\MagnitudeApp\Magnitude CLI" -Recurse -Force }
+
+            $sysPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            if ($sysPath -notlike "*C:\MagnitudeApp\Magnitude CLI*") {
+                [Environment]::SetEnvironmentVariable("Path", "$sysPath;C:\MagnitudeApp\Magnitude CLI", "Machine")
+            }
+
+            $launchBat = @"
+        @echo off
+        if not exist "%LOCALAPPDATA%\Programs" mkdir "%LOCALAPPDATA%\Programs"
+        fsutil reparsepoint query "%LOCALAPPDATA%\Programs\Magnitude" >nul 2>&1 || (rmdir "%LOCALAPPDATA%\Programs\Magnitude" 2>nul & if not exist "%LOCALAPPDATA%\Programs\Magnitude" mklink /J "%LOCALAPPDATA%\Programs\Magnitude" "C:\MagnitudeApp\Magnitude")
+        fsutil reparsepoint query "%LOCALAPPDATA%\Programs\Magnitude CLI" >nul 2>&1 || (rmdir "%LOCALAPPDATA%\Programs\Magnitude CLI" 2>nul & if not exist "%LOCALAPPDATA%\Programs\Magnitude CLI" mklink /J "%LOCALAPPDATA%\Programs\Magnitude CLI" "C:\MagnitudeApp\Magnitude CLI")
+        if not exist "%USERPROFILE%\.magnitude" mkdir "%USERPROFILE%\.magnitude"
+        fsutil reparsepoint query "%USERPROFILE%\.magnitude\models" >nul 2>&1 || (rmdir "%USERPROFILE%\.magnitude\models" 2>nul & if not exist "%USERPROFILE%\.magnitude\models" mklink /J "%USERPROFILE%\.magnitude\models" "C:\MagnitudeCache\models")
+        if "%~1"=="--launch" start "" "C:\MagnitudeApp\Magnitude\Magnitude.exe"
+        "@
+            [System.IO.File]::WriteAllText("C:\MagnitudeApp\launch_magnitude.cmd", $launchBat, [System.Text.ASCIIEncoding]::new())
+
+            $startupCmd = '@echo off' + "`r`n" + 'call "C:\MagnitudeApp\launch_magnitude.cmd"' + "`r`n"
+            [System.IO.File]::WriteAllText("C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\link_magnitude.cmd", $startupCmd, [System.Text.ASCIIEncoding]::new())
+
+            $wsh = New-Object -ComObject WScript.Shell
+            $sc = $wsh.CreateShortcut("C:\Users\Public\Desktop\Magnitude.lnk")
+            $sc.TargetPath = "C:\MagnitudeApp\launch_magnitude.cmd"
+            $sc.Arguments = "--launch"
+            $sc.IconLocation = "C:\MagnitudeApp\Magnitude\Magnitude.exe,0"
+            $sc.WindowStyle = 7
+            $sc.Save()
+
+            Write-Host "✅ Magnitude installed and linked to C:\MagnitudeCache\models!"
+        } catch {
+            Write-Warning "⚠️ Magnitude setup warning: $_"
+        }
+
     - name: Restore Previous Work from Mega
       continue-on-error: true
       run: |
@@ -214,6 +284,29 @@ jobs:
             }
         }
 
+    - name: Snapshot Magnitude Cache After Session
+      id: mag_after
+      if: always()
+      continue-on-error: true
+      run: |
+        $files = Get-ChildItem -Path "C:\MagnitudeCache\models" -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName
+        if ($files.Count -gt 0) {
+            $sig = ($files | ForEach-Object { "$($_.FullName.Replace('C:\MagnitudeCache\models','')):$($_.Length)" }) -join "|"
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($sig)
+            $hash = ([System.BitConverter]::ToString(([System.Security.Cryptography.SHA256]::Create()).ComputeHash($bytes))).Replace("-", "").ToLower()
+            "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        } else {
+            "hash=empty" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        }
+
+    - name: Save Magnitude Models to GitHub Cache
+      if: always() && steps.mag_after.outputs.hash != '' && steps.mag_after.outputs.hash != 'empty' && steps.mag_after.outputs.hash != steps.mag_before.outputs.hash
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: C:\MagnitudeCache
+        key: magnitude-models-${{ steps.mag_after.outputs.hash }}
+
     - name: Auto-Save Workspace to Mega & Notify Telegram
       if: always()
       continue-on-error: true
@@ -249,3 +342,4 @@ jobs:
                 Write-Warning "Auto-save to Mega skipped: $_"
             }
         }
+
